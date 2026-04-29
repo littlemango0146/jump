@@ -1,0 +1,1367 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能試卷成績錄入與分析系統</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['"Noto Sans TC"', 'sans-serif'] },
+                    colors: {
+                        primary: { 50:'#eff6ff',100:'#dbeafe',200:'#bfdbfe',300:'#93c5fd',400:'#60a5fa',500:'#3b82f6',600:'#2563eb',700:'#1d4ed8',800:'#1e40af',900:'#1e3a8a' },
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        :root { --bg: #f8fafc; --card: #fff; --border: #e2e8f0; --text: #1e293b; --muted: #64748b; }
+        * { box-sizing: border-box; }
+        body { background: var(--bg); color: var(--text); font-family: 'Noto Sans TC', sans-serif; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+
+        .pdf-canvas-wrap { position: relative; display: inline-block; cursor: crosshair; }
+        .pdf-canvas-wrap canvas { display: block; }
+        .selection-box { position: absolute; border: 2px dashed #3b82f6; background: rgba(59,130,246,0.12); pointer-events: none; z-index: 10; }
+        .region-box { position: absolute; border: 2.5px solid; background: rgba(0,0,0,0.04); z-index: 5; transition: box-shadow 0.2s; }
+        .region-box:hover { box-shadow: 0 0 0 3px rgba(59,130,246,0.3); }
+        .region-label { position: absolute; top: -22px; left: 0; font-size: 11px; padding: 1px 6px; border-radius: 3px 3px 0 0; color: #fff; font-weight: 600; white-space: nowrap; }
+        .region-box.combined .region-label { background: #3b82f6; }
+        .region-box.combined { border-color: #3b82f6; }
+
+        /* Stepper */
+        .step-item { position: relative; }
+        .step-item.active .step-circle { background: #3b82f6; color: #fff; box-shadow: 0 0 0 4px rgba(59,130,246,0.2); }
+        .step-item.completed .step-circle { background: #22c55e; color: #fff; }
+        .step-item .step-circle { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; background: #e2e8f0; color: #94a3b8; transition: all 0.3s; }
+        .step-item.active .step-label { color: #2563eb; font-weight: 600; }
+        .step-item.completed .step-label { color: #16a34a; }
+        .step-connector { height: 2px; flex: 1; background: #e2e8f0; margin: 0 6px; }
+        .step-connector.active { background: #3b82f6; }
+        .step-connector.completed { background: #22c55e; }
+
+        @keyframes fadeInUp { from { opacity:0; transform:translateY(16px); } to { opacity:1; transform:translateY(0); } }
+        .animate-in { animation: fadeInUp 0.35s ease-out; }
+
+        .toast { position: fixed; bottom: 24px; right: 24px; padding: 12px 20px; border-radius: 10px; font-size: 14px; font-weight: 500; color: #fff; z-index: 9999; transform: translateY(80px); opacity: 0; transition: all 0.3s ease; }
+        .toast.show { transform: translateY(0); opacity: 1; }
+        .toast.success { background: #22c55e; }
+        .toast.error { background: #ef4444; }
+        .toast.info { background: #3b82f6; }
+
+        .stat-card { background: #fff; border-radius: 14px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); transition: transform 0.2s, box-shadow 0.2s; }
+        .stat-card:hover { transform: translateY(-2px); box-shadow: 0 8px 25px rgba(0,0,0,0.1); }
+
+        .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 1000; opacity: 0; pointer-events: none; transition: opacity 0.3s; }
+        .modal-overlay.show { opacity: 1; pointer-events: auto; }
+        .modal-content { background: #fff; border-radius: 16px; padding: 32px; max-width: 500px; width: 90%; transform: scale(0.9); transition: transform 0.3s; }
+        .modal-overlay.show .modal-content { transform: scale(1); }
+
+        .grade-bar { height: 30px; border-radius: 6px; transition: width 0.6s ease; display: flex; align-items: center; padding-left: 8px; font-size: 12px; font-weight: 600; color: #fff; min-width: 36px; }
+
+        .data-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+        .data-table thead th { background: #f1f5f9; padding: 10px 14px; font-size: 12px; font-weight: 600; text-transform: uppercase; color: #64748b; letter-spacing: 0.05em; border-bottom: 2px solid #e2e8f0; position: sticky; top: 0; z-index: 1; }
+        .data-table tbody td { padding: 10px 14px; border-bottom: 1px solid #f1f5f9; font-size: 14px; }
+        .data-table tbody tr:hover { background: #f8fafc; }
+
+        .editable-cell { background: transparent; border: 1px solid transparent; padding: 4px 8px; border-radius: 6px; font-size: 14px; width: 100%; text-align: center; transition: all 0.2s; }
+        .editable-cell:focus { outline: none; border-color: #3b82f6; background: #eff6ff; box-shadow: 0 0 0 3px rgba(59,130,246,0.1); }
+
+        .spinner { width: 20px; height: 20px; border: 2px solid #e2e8f0; border-top-color: #3b82f6; border-radius: 50%; animation: spin 0.6s linear infinite; display: inline-block; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .progress-bar { height: 4px; background: #e2e8f0; border-radius: 2px; overflow: hidden; }
+        .progress-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6); transition: width 0.3s; border-radius: 2px; }
+
+        .page-thumb { width: 56px; height: 70px; border-radius: 6px; border: 2px solid #e2e8f0; cursor: pointer; transition: all 0.2s; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; color: #94a3b8; background: #f8fafc; flex-shrink: 0; }
+        .page-thumb.active { border-color: #3b82f6; background: #eff6ff; color: #3b82f6; }
+        .page-thumb:hover { border-color: #93c5fd; }
+
+        /* Bottom nav bar */
+        .bottom-nav { background: #fff; border-top: 1px solid #e2e8f0; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; }
+
+        @media (max-width: 768px) {
+            .sidebar { display: none !important; }
+            .bottom-nav { flex-wrap: wrap; gap: 8px; }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col">
+    <div id="toast" class="toast"></div>
+
+    <!-- API Key Modal -->
+    <div id="apiModal" class="modal-overlay show">
+        <div class="modal-content">
+            <div class="text-center mb-6">
+                <div class="w-16 h-16 bg-primary-100 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                    <i class="fas fa-key text-2xl text-primary-600"></i>
+                </div>
+                <h3 class="text-xl font-bold mb-2">設定 AI 模型 API</h3>
+                <p class="text-sm text-gray-500">系統使用多模態 AI 模型識別手寫文字，請選擇並配置 API</p>
+            </div>
+            <div class="space-y-4">
+                <div>
+                    <label class="block text-sm font-medium mb-2">AI 服務提供商</label>
+                    <select id="aiProvider" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
+                        <option value="openai">OpenAI (GPT-4o)</option>
+                        <option value="qwen">通義千問 (Qwen2.5-VL)</option>
+                        <option value="zhipu">智譜 AI (GLM-4V)</option>
+                        <option value="deepseek">DeepSeek (Vision)</option>
+                        <option value="custom">自定義 API</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-2">API Key</label>
+                    <input id="apiKey" type="password" placeholder="輸入你的 API Key" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
+                </div>
+                <div id="customApiFields" class="hidden space-y-3">
+                    <div>
+                        <label class="block text-sm font-medium mb-2">API Endpoint</label>
+                        <input id="customApiUrl" type="text" placeholder="https://api.example.com/v1/chat/completions" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium mb-2">模型名稱</label>
+                        <input id="customModel" type="text" placeholder="model-name" class="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
+                    </div>
+                </div>
+                <!-- Test connection result -->
+                <div id="apiTestResult" class="hidden rounded-xl px-4 py-3 text-sm font-medium"></div>
+                <div class="flex gap-2">
+                    <button onclick="testApiConnection()" id="btnTestApi" class="flex-1 border-2 border-primary-600 text-primary-600 py-3 rounded-xl font-semibold hover:bg-primary-50 transition-colors flex items-center justify-center gap-2">
+                        <i class="fas fa-plug"></i> 測試連接
+                    </button>
+                    <button onclick="saveApiConfig()" class="flex-1 bg-primary-600 text-white py-3 rounded-xl font-semibold hover:bg-primary-700 transition-colors">確認儲存</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Header -->
+    <header class="bg-white border-b border-gray-100 px-6 py-3 flex items-center justify-between" style="box-shadow:0 1px 3px rgba(0,0,0,0.04);">
+        <button id="homeBtn" onclick="goHome()" class="flex items-center gap-3 hover:opacity-80 transition-opacity">
+            <div class="w-9 h-9 bg-gradient-to-br from-primary-500 to-primary-700 rounded-xl flex items-center justify-center">
+                <i class="fas fa-brain text-white"></i>
+            </div>
+            <div>
+                <h1 class="text-base font-bold text-gray-900 leading-tight">智能試卷成績錄入系統</h1>
+                <p class="text-[10px] text-gray-400">AI 自動識別手寫學號與分數</p>
+            </div>
+        </button>
+        <div class="flex items-center gap-3">
+            <div id="apiStatusBar" class="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg bg-gray-100 text-gray-400">
+                <i class="fas fa-circle text-[6px]"></i> <span id="apiStatusText">未設定 API</span>
+            </div>
+            <button onclick="showApiModal()" class="text-xs text-gray-500 hover:text-primary-600 transition-colors flex items-center gap-1">
+                <i class="fas fa-cog"></i> API 設定
+            </button>
+        </div>
+    </header>
+
+    <!-- Stepper -->
+    <div class="bg-white border-b border-gray-100 px-6 py-3">
+        <div class="flex items-center justify-center max-w-xl mx-auto">
+            <div class="step-item active" data-step="1">
+                <div class="step-circle">1</div>
+                <span class="step-label text-[10px] mt-1 block text-center">上傳 PDF</span>
+            </div>
+            <div class="step-connector" id="conn1"></div>
+            <div class="step-item" data-step="2">
+                <div class="step-circle">2</div>
+                <span class="step-label text-[10px] mt-1 block text-center">試卷設定</span>
+            </div>
+            <div class="step-connector" id="conn2"></div>
+            <div class="step-item" data-step="3">
+                <div class="step-circle">3</div>
+                <span class="step-label text-[10px] mt-1 block text-center">框選區域</span>
+            </div>
+            <div class="step-connector" id="conn3"></div>
+            <div class="step-item" data-step="4">
+                <div class="step-circle">4</div>
+                <span class="step-label text-[10px] mt-1 block text-center">AI 識別</span>
+            </div>
+            <div class="step-connector" id="conn4"></div>
+            <div class="step-item" data-step="5">
+                <div class="step-circle">5</div>
+                <span class="step-label text-[10px] mt-1 block text-center">成績分析</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="flex-1 overflow-hidden flex flex-col">
+
+        <!-- Step 1: Upload -->
+        <div id="step1" class="step-content flex-1 flex items-center justify-center p-8">
+            <div class="text-center animate-in max-w-lg w-full">
+                <div id="uploadZone" class="border-2 border-dashed border-gray-300 rounded-2xl p-12 hover:border-primary-400 transition-all cursor-pointer group"
+                     onclick="document.getElementById('fileInput').click()"
+                     ondragover="event.preventDefault(); this.classList.add('border-primary-400','bg-primary-50')"
+                     ondragleave="this.classList.remove('border-primary-400','bg-primary-50')"
+                     ondrop="handleDrop(event)">
+                    <div class="w-20 h-20 bg-primary-100 rounded-2xl flex items-center justify-center mx-auto mb-6 group-hover:scale-110 transition-transform">
+                        <i class="fas fa-file-pdf text-3xl text-primary-600"></i>
+                    </div>
+                    <h3 class="text-xl font-bold mb-2">上傳試卷 PDF</h3>
+                    <p class="text-gray-500 text-sm mb-6">將掃描好的試卷 PDF 拖放到此處，或點擊選擇文件</p>
+                    <div class="inline-flex items-center gap-2 bg-primary-600 text-white px-6 py-2.5 rounded-xl text-sm font-medium">
+                        <i class="fas fa-upload"></i> 選擇 PDF 文件
+                    </div>
+                    <p class="text-xs text-gray-400 mt-4">支援 PDF 格式</p>
+                </div>
+                <input type="file" id="fileInput" accept=".pdf" class="hidden" onchange="handleFileSelect(event)">
+            </div>
+        </div>
+
+        <!-- Step 2: Exam Settings -->
+        <div id="step2" class="step-content flex-1 hidden flex items-center justify-center p-8 overflow-auto">
+            <div class="animate-in max-w-xl w-full">
+                <div class="text-center mb-8">
+                    <div class="w-16 h-16 bg-primary-100 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                        <i class="fas fa-cogs text-2xl text-primary-600"></i>
+                    </div>
+                    <h2 class="text-xl font-bold mb-1">試卷結構設定</h2>
+                    <p class="text-gray-500 text-sm">告訴系統你的試卷是如何排列的</p>
+                </div>
+
+                <!-- Visual illustration -->
+                <div class="bg-white rounded-2xl shadow-sm p-6 mb-6">
+                    <div class="flex items-start gap-6">
+                        <div class="flex-1">
+                            <h3 class="font-bold text-sm mb-3 flex items-center gap-2">
+                                <i class="fas fa-book-open text-primary-500"></i> 試卷排列方式
+                            </h3>
+                            <div class="space-y-4">
+                                <div>
+                                    <label class="text-xs font-semibold text-gray-600 block mb-1">每份試卷佔幾頁？</label>
+                                    <input id="pagesPerExam" type="number" value="1" min="1" max="100"
+                                        class="w-28 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+                                        oninput="updateExamPreview()">
+                                    <span class="text-xs text-gray-400 ml-2">例如：一份試卷掃描成 6 頁就填 6</span>
+                                </div>
+                                <div>
+                                    <label class="text-xs font-semibold text-gray-600 block mb-1">學號和分數寫在第幾頁？</label>
+                                    <input id="infoPageNum" type="number" value="1" min="1" max="100"
+                                        class="w-28 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+                                        oninput="updateExamPreview()">
+                                    <span class="text-xs text-gray-400 ml-2">通常在第 1 頁</span>
+                                </div>
+                            </div>
+                        </div>
+                        <!-- Diagram -->
+                        <div id="examDiagram" class="hidden lg:flex flex-col items-center gap-1 pt-2">
+                            <div class="text-[10px] font-bold text-gray-400 mb-1">試卷 1</div>
+                            <div id="diagramPages" class="flex flex-col gap-1"></div>
+                        </div>
+                    </div>
+                    <!-- Preview result -->
+                    <div id="examPreview" class="mt-4 p-3 bg-primary-50 rounded-xl border border-primary-100 text-xs text-primary-700"></div>
+                </div>
+
+                <!-- Score settings -->
+                <div class="bg-white rounded-2xl shadow-sm p-6">
+                    <h3 class="font-bold text-sm mb-3 flex items-center gap-2">
+                        <i class="fas fa-star text-amber-500"></i> 分數設定
+                    </h3>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div>
+                            <label class="text-xs font-semibold text-gray-600 block mb-1">滿分</label>
+                            <input id="maxScore" type="number" value="100" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
+                        </div>
+                        <div>
+                            <label class="text-xs font-semibold text-gray-600 block mb-1">合格分數</label>
+                            <input id="passScore" type="number" value="60" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Step 3: Region Selection -->
+        <div id="step3" class="step-content flex-1 hidden flex">
+            <div class="w-16 bg-white border-r border-gray-100 p-2 flex flex-col gap-1.5 overflow-y-auto sidebar">
+                <div class="text-[9px] font-semibold text-gray-400 text-center mb-0.5">頁面</div>
+                <div id="pageList" class="flex flex-col gap-1.5 items-center"></div>
+            </div>
+            <div class="flex-1 overflow-auto p-4 bg-gray-50 flex flex-col items-center" id="pdfViewContainer">
+                <div class="mb-3 flex items-center gap-3 bg-white rounded-xl px-4 py-2 shadow-sm flex-wrap">
+                    <span class="text-xs text-gray-500">
+                        <i class="fas fa-info-circle text-primary-500"></i>
+                        只需框選一次，所有試卷自動套用相同位置
+                    </span>
+                    <div class="flex gap-2">
+                        <button onclick="setRegionMode('combined')" id="btnRegionCombined"
+                            class="px-3 py-1.5 rounded-lg text-xs font-semibold border-2 border-primary-400 text-primary-600 hover:bg-primary-50 transition-colors">
+                            <i class="fas fa-vector-square"></i> 框選識別區域
+                        </button>
+                    </div>
+                </div>
+                <div id="pdfCanvasContainer" class="pdf-canvas-wrap shadow-lg rounded-lg overflow-hidden">
+                    <canvas id="pdfCanvas"></canvas>
+                </div>
+            </div>
+            <div class="w-64 bg-white border-l border-gray-100 p-4 sidebar flex flex-col">
+                <h3 class="font-bold text-xs mb-3 flex items-center gap-2">
+                    <i class="fas fa-vector-square text-primary-500"></i> 已框選區域
+                </h3>
+                <div id="regionInfo" class="space-y-2 text-sm flex-1">
+                    <div class="text-gray-400 text-center py-6">
+                        <i class="fas fa-mouse-pointer text-xl mb-2 block"></i>
+                        <span class="text-xs">點擊上方按鈕後<br>在 PDF 上拖曳框選</span>
+                    </div>
+                </div>
+                <div id="regionChecklist" class="mt-3 p-3 bg-gray-50 rounded-xl">
+                    <div class="text-xs font-semibold text-gray-500 mb-2">識別前檢查</div>
+                    <div id="checkCombined" class="flex items-center gap-2 text-xs text-gray-400">
+                        <i class="fas fa-circle text-[8px]"></i> 已框選識別區域（含學號與分數）
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Step 4: Recognition -->
+        <div id="step4" class="step-content flex-1 hidden flex items-center justify-center p-8">
+            <div class="text-center animate-in max-w-lg w-full">
+                <div class="w-24 h-24 bg-primary-100 rounded-3xl flex items-center justify-center mx-auto mb-6">
+                    <div class="spinner" style="width:40px;height:40px;border-width:3px;"></div>
+                </div>
+                <h3 class="text-xl font-bold mb-2">AI 正在識別中...</h3>
+                <p id="recognitionStatus" class="text-gray-500 text-sm mb-4">正在分析第 1 份試卷</p>
+                <div class="progress-bar w-72 mx-auto">
+                    <div id="recognitionProgress" class="progress-fill" style="width:0%"></div>
+                </div>
+                <p id="recognitionDetail" class="text-xs text-gray-400 mt-2">0 / 0 完成</p>
+                <!-- Live log -->
+                <div id="recognitionLog" class="mt-5 text-left max-h-48 overflow-y-auto bg-gray-900 rounded-xl p-3 text-xs font-mono text-gray-300 space-y-0.5"></div>
+            </div>
+        </div>
+
+        <!-- Step 5: Results -->
+        <div id="step5" class="step-content flex-1 hidden flex flex-col overflow-hidden">
+            <div class="bg-white border-b border-gray-100 px-6 py-2.5 flex items-center justify-between">
+                <div class="flex gap-1">
+                    <button onclick="switchResultTab('table')" id="tabTable" class="px-4 py-1.5 rounded-lg text-sm font-medium bg-primary-50 text-primary-700">
+                        <i class="fas fa-table"></i> 成績表
+                    </button>
+                    <button onclick="switchResultTab('stats')" id="tabStats" class="px-4 py-1.5 rounded-lg text-sm font-medium text-gray-500 hover:bg-gray-50">
+                        <i class="fas fa-chart-bar"></i> 統計分析
+                    </button>
+                    <button onclick="switchResultTab('chart')" id="tabChart" class="px-4 py-1.5 rounded-lg text-sm font-medium text-gray-500 hover:bg-gray-50">
+                        <i class="fas fa-chart-pie"></i> 圖表
+                    </button>
+                </div>
+                <div class="flex gap-2">
+                    <button onclick="addEmptyRow()" class="px-3 py-1 rounded-lg text-xs font-medium border border-gray-200 text-gray-600 hover:bg-gray-50">
+                        <i class="fas fa-plus"></i> 新增
+                    </button>
+                    <button onclick="exportExcel()" class="px-3 py-1 rounded-lg text-xs font-medium bg-green-600 text-white hover:bg-green-700">
+                        <i class="fas fa-file-excel"></i> 匯出 Excel
+                    </button>
+                </div>
+            </div>
+            <div id="resultTable" class="flex-1 overflow-auto p-4">
+                <!-- Class filter bar -->
+                <div class="flex items-center gap-3 mb-3 flex-wrap">
+                    <span class="text-xs font-semibold text-gray-500 flex items-center gap-1.5"><i class="fas fa-filter text-primary-500"></i> 班級篩選：</span>
+                    <div class="flex gap-1.5" id="classFilterBtns">
+                        <button onclick="filterByClass('all')" id="filterAll" class="class-filter-btn active px-3 py-1 rounded-lg text-xs font-semibold border-2 border-primary-400 bg-primary-50 text-primary-700">全部</button>
+                        <button onclick="filterByClass('R')" id="filterR" class="class-filter-btn px-3 py-1 rounded-lg text-xs font-semibold border-2 border-gray-200 text-gray-500 hover:border-indigo-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors">敬(R)</button>
+                        <button onclick="filterByClass('S')" id="filterS" class="class-filter-btn px-3 py-1 rounded-lg text-xs font-semibold border-2 border-gray-200 text-gray-500 hover:border-sky-400 hover:text-sky-600 hover:bg-sky-50 transition-colors">靜(S)</button>
+                        <button onclick="filterByClass('P')" id="filterP" class="class-filter-btn px-3 py-1 rounded-lg text-xs font-semibold border-2 border-gray-200 text-gray-500 hover:border-green-400 hover:text-green-600 hover:bg-green-50 transition-colors">恆(P)</button>
+                        <button onclick="filterByClass('F')" id="filterF" class="class-filter-btn px-3 py-1 rounded-lg text-xs font-semibold border-2 border-gray-200 text-gray-500 hover:border-orange-400 hover:text-orange-600 hover:bg-orange-50 transition-colors">毅(F)</button>
+                        <button onclick="filterByClass('C')" id="filterC" class="class-filter-btn px-3 py-1 rounded-lg text-xs font-semibold border-2 border-gray-200 text-gray-500 hover:border-pink-400 hover:text-pink-600 hover:bg-pink-50 transition-colors">愛(C)</button>
+                    </div>
+                    <div id="classFilterInfo" class="text-xs text-gray-400 ml-auto"></div>
+                </div>
+                <div class="bg-white rounded-2xl shadow-sm overflow-hidden">
+                    <table class="data-table">
+                        <thead><tr>
+                            <th class="w-10">#</th><th>試卷</th><th>PDF頁面</th><th>學號</th><th>班級</th><th>分數</th><th>班級排名</th><th>全體排名</th><th>等級</th><th class="w-16">操作</th>
+                        </tr></thead>
+                        <tbody id="resultTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+            <div id="resultStats" class="flex-1 overflow-auto p-4 hidden">
+                <!-- Class stats toggle -->
+                <div class="flex items-center gap-2 mb-4">
+                    <button onclick="toggleClassStats(false)" id="btnStatsAll" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-600 text-white">全體統計</button>
+                    <button onclick="toggleClassStats(true)" id="btnStatsClass" class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-gray-200 text-gray-500 hover:bg-gray-50">按班級檢視</button>
+                </div>
+                <!-- Overall stats -->
+                <div id="overallStatsPanel">
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                    <div class="stat-card"><div class="text-xs font-semibold text-gray-400 mb-1">人數</div><div id="statCount" class="text-2xl font-bold text-gray-900">0</div></div>
+                    <div class="stat-card"><div class="text-xs font-semibold text-gray-400 mb-1">平均分</div><div id="statAvg" class="text-2xl font-bold text-primary-600">0</div></div>
+                    <div class="stat-card"><div class="text-xs font-semibold text-gray-400 mb-1">最高分</div><div id="statMax" class="text-2xl font-bold text-green-600">0</div></div>
+                    <div class="stat-card"><div class="text-xs font-semibold text-gray-400 mb-1">最低分</div><div id="statMin" class="text-2xl font-bold text-red-500">0</div></div>
+                </div>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                    <div class="stat-card"><div class="text-xs font-semibold text-gray-400 mb-1">中位數</div><div id="statMedian" class="text-2xl font-bold text-purple-600">0</div></div>
+                    <div class="stat-card"><div class="text-xs font-semibold text-gray-400 mb-1">標準差</div><div id="statStd" class="text-2xl font-bold text-orange-500">0</div></div>
+                    <div class="stat-card"><div class="text-xs font-semibold text-gray-400 mb-1">合格率</div><div id="statPass" class="text-2xl font-bold text-emerald-600">0%</div></div>
+                    <div class="stat-card"><div class="text-xs font-semibold text-gray-400 mb-1">優良率</div><div id="statExcellent" class="text-2xl font-bold text-blue-600">0%</div></div>
+                </div>
+                <div class="bg-white rounded-2xl shadow-sm p-5 mb-4">
+                    <h3 class="font-bold mb-3 flex items-center gap-2 text-sm"><i class="fas fa-layer-group text-primary-500"></i> 分數段分佈</h3>
+                    <div id="gradeDistribution" class="space-y-2"></div>
+                </div>
+                <div class="bg-white rounded-2xl shadow-sm p-5">
+                    <h3 class="font-bold mb-3 flex items-center gap-2 text-sm"><i class="fas fa-percentage text-primary-500"></i> 百分位數</h3>
+                    <div class="grid grid-cols-5 gap-2" id="percentileTable"></div>
+                </div>
+                </div><!-- end overallStatsPanel -->
+
+                <!-- Class comparison panel -->
+                <div id="classStatsPanel" class="hidden">
+                    <div id="classStatsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+                </div>
+            </div>
+            <div id="resultChart" class="flex-1 overflow-auto p-4 hidden">
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div class="bg-white rounded-2xl shadow-sm p-5"><h3 class="font-bold mb-3 text-sm">分數段分佈（柱狀圖）</h3><canvas id="barChart"></canvas></div>
+                    <div class="bg-white rounded-2xl shadow-sm p-5"><h3 class="font-bold mb-3 text-sm">等級比例（餅圖）</h3><canvas id="pieChart"></canvas></div>
+                    <div class="bg-white rounded-2xl shadow-sm p-5 lg:col-span-2"><h3 class="font-bold mb-3 text-sm">分數分佈（折線圖）</h3><canvas id="lineChart"></canvas></div>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Bottom Navigation -->
+    <div class="bottom-nav" id="bottomNav">
+        <div class="flex items-center gap-2">
+            <button onclick="goHome()" id="btnHome" class="px-3 py-2 rounded-lg text-xs font-medium text-gray-500 hover:text-red-500 hover:bg-red-50 transition-colors hidden">
+                <i class="fas fa-home"></i> 返回首頁
+            </button>
+        </div>
+        <div class="flex items-center gap-2">
+            <button onclick="prevStep()" id="btnPrev" class="px-4 py-2 rounded-lg text-sm font-medium border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors hidden">
+                <i class="fas fa-arrow-left"></i> 上一步
+            </button>
+            <button onclick="nextStep()" id="btnNext" class="px-5 py-2 rounded-lg text-sm font-semibold bg-primary-600 text-white hover:bg-primary-700 transition-colors hidden">
+                下一步 <i class="fas fa-arrow-right"></i>
+            </button>
+            <button onclick="startRecognition()" id="btnRecognize" class="px-5 py-2 rounded-lg text-sm font-semibold bg-primary-600 text-white hover:bg-primary-700 transition-colors hidden">
+                <i class="fas fa-magic"></i> 開始 AI 識別
+            </button>
+        </div>
+    </div>
+
+    <script>
+    // ===== Global State =====
+    const state = {
+        currentStep: 1,
+        pdfDoc: null,
+        pdfPages: [],
+        currentPage: 0,
+        totalPages: 0,
+        scale: 1.5,
+        regionMode: null,
+        isDrawing: false,
+        drawStart: null,
+        regions: {},
+        combinedRegion: null,
+        results: [],
+        apiConfig: { provider: 'qwen', apiKey: '', customUrl: '', customModel: '' },
+        classFilter: 'all'
+    };
+
+    try { const s = localStorage.getItem('gradeSystemConfig'); if (s) Object.assign(state.apiConfig, JSON.parse(s)); } catch(e) {}
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    function showToast(msg, type='info') { const t = document.getElementById('toast'); t.textContent = msg; t.className = `toast ${type} show`; setTimeout(() => t.classList.remove('show'), 3000); }
+
+    // ===== API Modal =====
+    function showApiModal() { document.getElementById('apiModal').classList.add('show'); document.getElementById('apiTestResult').classList.add('hidden'); document.getElementById('aiProvider').value = state.apiConfig.provider; document.getElementById('apiKey').value = state.apiConfig.apiKey; if (state.apiConfig.provider === 'custom') { document.getElementById('customApiFields').classList.remove('hidden'); document.getElementById('customApiUrl').value = state.apiConfig.customUrl; document.getElementById('customModel').value = state.apiConfig.customModel; } }
+    document.getElementById('aiProvider').addEventListener('change', function() { document.getElementById('customApiFields').classList.toggle('hidden', this.value !== 'custom'); });
+    function saveApiConfig() { state.apiConfig.provider = document.getElementById('aiProvider').value; state.apiConfig.apiKey = document.getElementById('apiKey').value; state.apiConfig.customUrl = document.getElementById('customApiUrl').value; state.apiConfig.customModel = document.getElementById('customModel').value; localStorage.setItem('gradeSystemConfig', JSON.stringify(state.apiConfig)); document.getElementById('apiModal').classList.remove('show'); showToast('API 設定已儲存', 'success'); updateApiStatusBar(); }
+
+    function updateApiStatusBar() {
+        const bar = document.getElementById('apiStatusBar');
+        const text = document.getElementById('apiStatusText');
+        const providerNames = { openai: 'OpenAI', qwen: '通義千問', zhipu: '智譜 AI', deepseek: 'DeepSeek', custom: '自定義' };
+        if (state.apiConfig.apiKey) {
+            bar.className = 'flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg bg-green-50 text-green-700 border border-green-200';
+            text.textContent = `${providerNames[state.apiConfig.provider] || 'API'} 已設定`;
+        } else {
+            bar.className = 'flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg bg-gray-100 text-gray-400';
+            text.textContent = '未設定 API';
+        }
+    }
+
+    // ===== Step Navigation =====
+    function goToStep(step) {
+        state.currentStep = step;
+        document.querySelectorAll('.step-content').forEach(el => el.classList.add('hidden'));
+        document.getElementById(`step${step}`).classList.remove('hidden');
+
+        document.querySelectorAll('.step-item').forEach(el => {
+            const s = parseInt(el.dataset.step);
+            el.classList.remove('active', 'completed');
+            if (s === step) el.classList.add('active');
+            else if (s < step) el.classList.add('completed');
+        });
+        [1,2,3,4].forEach(i => {
+            const conn = document.getElementById(`conn${i}`);
+            conn.classList.remove('active', 'completed');
+            if (i < step) conn.classList.add('completed');
+            else if (i === step - 1) conn.classList.add('active');
+        });
+
+        updateNavButtons();
+    }
+
+    function updateNavButtons() {
+        const step = state.currentStep;
+        const btnHome = document.getElementById('btnHome');
+        const btnPrev = document.getElementById('btnPrev');
+        const btnNext = document.getElementById('btnNext');
+        const btnRecognize = document.getElementById('btnRecognize');
+
+        btnHome.classList.toggle('hidden', step === 1);
+        btnPrev.classList.toggle('hidden', step <= 1 || step === 4 || step === 5);
+        btnNext.classList.add('hidden');
+        btnRecognize.classList.add('hidden');
+
+        if (step === 1 && state.pdfDoc) btnNext.classList.remove('hidden');
+        if (step === 2) btnNext.classList.remove('hidden');
+        if (step === 3) btnRecognize.classList.remove('hidden');
+    }
+
+    function nextStep() {
+        const step = state.currentStep;
+        if (step === 1 && !state.pdfDoc) { showToast('請先上傳 PDF', 'error'); return; }
+        if (step === 2) { updateExamPreview(); goToStep(3); return; }
+        if (step < 5) goToStep(step + 1);
+    }
+
+    function prevStep() {
+        const step = state.currentStep;
+        if (step === 5) { goToStep(3); return; } // skip recognition step when going back
+        if (step > 1) goToStep(step - 1);
+    }
+
+    function goHome() {
+        if (state.results.length > 0 || state.pdfDoc) {
+            if (!confirm('確定要返回首頁？目前的進度將會遺失。')) return;
+        }
+        state.pdfDoc = null; state.pdfPages = []; state.currentPage = 0; state.totalPages = 0;
+        state.regions = {}; state.combinedRegion = null; state.results = [];
+        document.getElementById('fileInput').value = '';
+        goToStep(1);
+    }
+
+    // ===== File Upload =====
+    function handleDrop(e) { e.preventDefault(); e.target.closest('#uploadZone')?.classList.remove('border-primary-400','bg-primary-50'); const file = e.dataTransfer.files[0]; if (file && file.type === 'application/pdf') loadPDF(file); else showToast('請上傳 PDF 文件', 'error'); }
+    function handleFileSelect(e) { const file = e.target.files[0]; if (file) loadPDF(file); }
+
+    async function loadPDF(file) {
+        showToast('正在載入 PDF...', 'info');
+        try {
+            const arrayBuffer = await file.arrayBuffer();
+            state.pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+            state.totalPages = state.pdfDoc.numPages;
+            state.regions = {}; state.pdfPages = [];
+            showToast(`已載入 ${state.totalPages} 頁`, 'success');
+            nextStep(); // go to step 2
+        } catch(err) {
+            showToast('PDF 載入失敗：' + err.message, 'error');
+        }
+    }
+
+    // ===== Exam Structure =====
+    function getPagesPerExam() { return Math.max(1, parseInt(document.getElementById('pagesPerExam').value) || 1); }
+    function getInfoPageNum() { const p = getPagesPerExam(); return Math.max(1, Math.min(parseInt(document.getElementById('infoPageNum').value) || 1, p)); }
+    function getExamCount() { return Math.ceil(state.totalPages / getPagesPerExam()); }
+    function getInfoPagesToRecognize() {
+        const perExam = getPagesPerExam(), infoPage = getInfoPageNum(), pages = [];
+        for (let i = 0; i < getExamCount(); i++) { const idx = i * perExam + (infoPage - 1); if (idx < state.totalPages) pages.push(idx); }
+        return pages;
+    }
+
+    function updateExamPreview() {
+        const perExam = getPagesPerExam(), infoPage = getInfoPageNum(), examCount = getExamCount();
+        const infoPages = getInfoPagesToRecognize(), savedCalls = state.totalPages - infoPages.length;
+        const preview = document.getElementById('examPreview');
+
+        if (state.totalPages === 0) { preview.textContent = '尚未上傳 PDF'; return; }
+
+        if (perExam === 1) {
+            preview.innerHTML = `<i class="fas fa-check-circle text-green-500"></i> 共 <b>${state.totalPages}</b> 頁 = <b>${examCount}</b> 份試卷，每頁識別`;
+        } else {
+            const pageListStr = infoPages.slice(0, 5).map(p => p + 1).join(', ') + (infoPages.length > 5 ? ' ...' : '');
+            preview.innerHTML = `<i class="fas fa-check-circle text-green-500"></i> 共 <b>${state.totalPages}</b> 頁 = <b>${examCount}</b> 份試卷<br>` +
+                `將識別第 <b>${pageListStr}</b> 頁的信息（節省 <b>${savedCalls}</b> 次 API 調用）`;
+        }
+
+        // Draw diagram
+        const diagram = document.getElementById('examDiagram');
+        const container = document.getElementById('diagramPages');
+        if (perExam > 1 && perExam <= 10) {
+            diagram.classList.remove('hidden');
+            container.innerHTML = '';
+            for (let p = 1; p <= perExam; p++) {
+                const isInfo = p === infoPage;
+                container.innerHTML += `<div class="w-14 h-6 rounded text-[10px] font-semibold flex items-center justify-center ${isInfo ? 'bg-green-100 text-green-700 border-2 border-green-400' : 'bg-gray-100 text-gray-400 border border-gray-200'}">${isInfo ? '✓ 第'+p+'頁' : '第'+p+'頁'}</div>`;
+            }
+        } else {
+            diagram.classList.add('hidden');
+        }
+    }
+
+    // ===== PDF Rendering =====
+    async function renderPage(pageNum) {
+        if (!state.pdfDoc) return;
+        state.currentPage = pageNum;
+        const page = await state.pdfDoc.getPage(pageNum + 1);
+        const viewport = page.getViewport({ scale: state.scale });
+        const canvas = document.getElementById('pdfCanvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = viewport.width; canvas.height = viewport.height;
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        state.pdfPages[pageNum] = canvas.toDataURL('image/png');
+        document.querySelectorAll('.page-thumb').forEach((el, i) => el.classList.toggle('active', i === pageNum));
+        drawRegionOverlays();
+    }
+
+    function buildPageList() {
+        const list = document.getElementById('pageList');
+        list.innerHTML = '';
+        for (let i = 0; i < state.totalPages; i++) {
+            const thumb = document.createElement('div');
+            thumb.className = `page-thumb ${i === 0 ? 'active' : ''}`;
+            thumb.textContent = i + 1;
+            thumb.onclick = () => renderPage(i);
+            list.appendChild(thumb);
+        }
+    }
+
+    function updatePageListHighlights() {
+        if (state.totalPages === 0) return;
+        const infoPages = getInfoPagesToRecognize();
+        document.querySelectorAll('.page-thumb').forEach((thumb, i) => {
+            const isInfo = infoPages.includes(i);
+            thumb.style.opacity = isInfo ? '1' : '0.3';
+            thumb.classList.remove('ring-2', 'ring-green-400', 'bg-green-50');
+            if (isInfo) { thumb.classList.add('ring-2', 'ring-green-400', 'bg-green-50'); thumb.title = '信息頁'; }
+            else { thumb.title = '跳過'; }
+        });
+    }
+
+    // ===== Region Selection =====
+    function setRegionMode(mode) {
+        state.regionMode = mode;
+        document.getElementById('btnRegionCombined').classList.toggle('bg-primary-100', mode === 'combined');
+        showToast('請在 PDF 上拖曳框選包含學號和分數的區域', 'info');
+    }
+
+    const canvasContainer = document.getElementById('pdfCanvasContainer');
+    canvasContainer.addEventListener('mousedown', (e) => {
+        if (!state.regionMode) return;
+        const rect = canvasContainer.getBoundingClientRect();
+        state.isDrawing = true;
+        state.drawStart = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        let sel = document.getElementById('currentSelection');
+        if (!sel) { sel = document.createElement('div'); sel.id = 'currentSelection'; sel.className = 'selection-box'; canvasContainer.appendChild(sel); }
+        sel.style.left = state.drawStart.x + 'px'; sel.style.top = state.drawStart.y + 'px';
+        sel.style.width = '0px'; sel.style.height = '0px'; sel.style.display = 'block';
+    });
+    canvasContainer.addEventListener('mousemove', (e) => {
+        if (!state.isDrawing) return;
+        const rect = canvasContainer.getBoundingClientRect();
+        const x = e.clientX - rect.left, y = e.clientY - rect.top;
+        const sel = document.getElementById('currentSelection');
+        if (sel) { sel.style.left = Math.min(state.drawStart.x, x) + 'px'; sel.style.top = Math.min(state.drawStart.y, y) + 'px'; sel.style.width = Math.abs(x - state.drawStart.x) + 'px'; sel.style.height = Math.abs(y - state.drawStart.y) + 'px'; }
+    });
+    canvasContainer.addEventListener('mouseup', (e) => {
+        if (!state.isDrawing) return;
+        state.isDrawing = false;
+        const rect = canvasContainer.getBoundingClientRect();
+        const x = e.clientX - rect.left, y = e.clientY - rect.top;
+        const region = { x: Math.min(state.drawStart.x, x), y: Math.min(state.drawStart.y, y), w: Math.abs(x - state.drawStart.x), h: Math.abs(y - state.drawStart.y) };
+        const sel = document.getElementById('currentSelection'); if (sel) sel.style.display = 'none';
+        if (region.w < 10 || region.h < 10) return;
+        // Store as the template region (applied to all exams)
+        state.combinedRegion = region;
+        // Also store on current page for display
+        if (!state.regions[state.currentPage]) state.regions[state.currentPage] = {};
+        state.regions[state.currentPage]['combined'] = region;
+        drawRegionOverlays(); updateRegionInfo();
+        showToast('已設定識別區域，將自動套用到所有試卷', 'success');
+    });
+
+    function drawRegionOverlays() {
+        canvasContainer.querySelectorAll('.region-box').forEach(el => el.remove());
+        // Show template region on all info pages (user only selects once)
+        const pageRegions = state.regions[state.currentPage] || {};
+        const hasCustom = Object.keys(pageRegions).length > 0;
+        const regionsToShow = hasCustom ? pageRegions : {};
+        // Always show template region if it exists
+        const templateRegions = {};
+        if (state.combinedRegion) templateRegions['combined'] = state.combinedRegion;
+
+        const displayRegions = hasCustom ? pageRegions : templateRegions;
+
+        for (const [type, region] of Object.entries(displayRegions)) {
+            const box = document.createElement('div');
+            box.className = `region-box ${type}`;
+            box.style.left = region.x + 'px'; box.style.top = region.y + 'px';
+            box.style.width = region.w + 'px'; box.style.height = region.h + 'px';
+            const label = document.createElement('div');
+            label.className = 'region-label';
+            const isTemplate = !pageRegions[type];
+            label.textContent = '學號+分數' + (isTemplate ? ' (模板)' : '');
+            box.appendChild(label);
+            // Template regions are slightly transparent to indicate they're auto-applied
+            if (isTemplate) box.style.opacity = '0.7';
+            canvasContainer.appendChild(box);
+        }
+    }
+
+    function updateRegionInfo() {
+        const info = document.getElementById('regionInfo');
+
+        // Show template region (this gets applied to all exams)
+        if (!state.combinedRegion) {
+            info.innerHTML = `<div class="text-gray-400 text-center py-6"><i class="fas fa-mouse-pointer text-xl mb-2 block"></i><span class="text-xs">點擊上方按鈕後<br>在 PDF 上拖曳框選<br><b>只需框選一次</b></span></div>`;
+        } else {
+            const region = state.combinedRegion;
+            info.innerHTML = '<div class="text-[10px] text-primary-600 bg-primary-50 rounded-lg px-2 py-1.5 mb-2"><i class="fas fa-magic"></i> 此區域將自動套用到所有試卷</div>';
+            info.innerHTML += `<div class="p-2.5 rounded-xl border-2 border-primary-200 bg-primary-50">
+                <div class="flex items-center justify-between mb-0.5">
+                    <span class="font-semibold text-primary-700 text-xs"><i class="fas fa-vector-square"></i> 學號+分數</span>
+                    <button onclick="removeTemplateRegion('combined')" class="text-gray-400 hover:text-red-500 text-xs"><i class="fas fa-times"></i></button>
+                </div>
+                <div class="text-[10px] text-gray-500">${Math.round(region.w)} × ${Math.round(region.h)} px</div>
+            </div>`;
+        }
+        // Update checklist
+        const checkCombined = document.getElementById('checkCombined');
+        if (state.combinedRegion) { checkCombined.innerHTML = '<i class="fas fa-check-circle text-green-500 text-[10px]"></i> 已框選識別區域（含學號與分數，自動套用）'; checkCombined.className = 'flex items-center gap-2 text-xs text-green-600 font-semibold'; }
+        else { checkCombined.innerHTML = '<i class="fas fa-circle text-[8px]"></i> 已框選識別區域（含學號與分數）'; checkCombined.className = 'flex items-center gap-2 text-xs text-gray-400'; }
+        updateNavButtons();
+    }
+
+    function removeTemplateRegion(type) {
+        // Remove the template region
+        state.combinedRegion = null;
+        // Also remove from any page-specific regions
+        for (const pageNum of Object.keys(state.regions)) {
+            delete state.regions[pageNum]?.['combined'];
+        }
+        drawRegionOverlays(); updateRegionInfo();
+    }
+
+    // Step 3 enter: render first info page
+    const origGoToStep = goToStep;
+    goToStep = function(step) {
+        origGoToStep(step);
+        if (step === 3 && state.pdfDoc) {
+            buildPageList();
+            const infoPages = getInfoPagesToRecognize();
+            if (infoPages.length > 0) renderPage(infoPages[0]);
+            updatePageListHighlights();
+            updateRegionInfo();
+        }
+        if (step === 2) updateExamPreview();
+    };
+
+    // ===== AI Recognition =====
+    function addLog(msg, type = 'info') {
+        const log = document.getElementById('recognitionLog');
+        if (!log) return;
+        const colors = { info: 'text-gray-400', success: 'text-green-400', error: 'text-red-400', warn: 'text-yellow-400', api: 'text-cyan-400' };
+        const icons = { info: '○', success: '✓', error: '✗', warn: '⚠', api: '→' };
+        const time = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+        log.innerHTML += `<div class="${colors[type] || colors.info}"><span class="text-gray-600">[${time}]</span> ${icons[type] || '○'} ${msg}</div>`;
+        log.scrollTop = log.scrollHeight;
+    }
+
+    async function startRecognition() {
+        if (!state.apiConfig.apiKey) { showApiModal(); showToast('請先設定 API Key', 'error'); return; }
+        if (!state.combinedRegion) { showToast('請先框選識別區域', 'error'); return; }
+
+        goToStep(4);
+        const logEl = document.getElementById('recognitionLog');
+        if (logEl) logEl.innerHTML = '';
+
+        const infoPages = getInfoPagesToRecognize(), perExam = getPagesPerExam();
+        addLog(`開始識別：共 ${infoPages.length} 份試卷，每份 ${perExam} 頁`, 'info');
+
+        for (const pageNum of infoPages) {
+            if (!state.regions[pageNum]) state.regions[pageNum] = {};
+            if (!state.regions[pageNum]['combined'] && state.combinedRegion) state.regions[pageNum]['combined'] = { ...state.combinedRegion };
+        }
+
+        state.results = [];
+        const totalTasks = infoPages.length;
+        let successCount = 0, failCount = 0;
+
+        for (let idx = 0; idx < totalTasks; idx++) {
+            const pageNum = infoPages[idx], examNum = idx + 1;
+            document.getElementById('recognitionStatus').textContent = `正在分析第 ${examNum} 份試卷（PDF 第 ${pageNum + 1} 頁）`;
+            document.getElementById('recognitionProgress').style.width = `${(idx / totalTasks) * 100}%`;
+            document.getElementById('recognitionDetail').textContent = `${idx} / ${totalTasks} 完成`;
+
+            addLog(`--- 試卷 ${examNum}（PDF 第 ${pageNum + 1} 頁）---`, 'info');
+
+            try {
+                const result = await recognizePage(pageNum);
+                result.examNum = examNum;
+                if (perExam > 1) { result.pageRange = `${pageNum + 1}-${Math.min(pageNum + perExam, state.totalPages)}`; }
+                state.results.push(result);
+                successCount++;
+                addLog(`試卷 ${examNum} 完成：學號=${result.studentId}，班級=${result.className}，分數=${result.score}`, 'success');
+            } catch(err) {
+                console.error(`Page ${pageNum+1} recognition failed:`, err);
+                const result = { page: pageNum + 1, studentId: '識別失敗', score: '', rawOcr: err.message, examNum };
+                if (perExam > 1) result.pageRange = `${pageNum + 1}-${Math.min(pageNum + perExam, state.totalPages)}`;
+                state.results.push(result);
+                failCount++;
+                addLog(`試卷 ${examNum} 失敗：${err.message}`, 'error');
+            }
+            document.getElementById('recognitionProgress').style.width = `${((idx + 1) / totalTasks) * 100}%`;
+            document.getElementById('recognitionDetail').textContent = `${idx + 1} / ${totalTasks} 完成`;
+        }
+
+        addLog(`========== 識別結束 ==========`, 'info');
+        addLog(`成功：${successCount} 份，失敗：${failCount} 份`, successCount > 0 ? 'success' : 'error');
+
+        renderResults(); goToStep(5); showToast(`識別完成！成功 ${successCount} 份，失敗 ${failCount} 份`, failCount > 0 ? 'info' : 'success');
+    }
+
+    async function recognizePage(pageNum) {
+        addLog(`正在渲染 PDF 第 ${pageNum + 1} 頁...`, 'info');
+        const page = await state.pdfDoc.getPage(pageNum + 1);
+        const viewport = page.getViewport({ scale: state.scale });
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = viewport.width; tempCanvas.height = viewport.height;
+        await page.render({ canvasContext: tempCanvas.getContext('2d'), viewport }).promise;
+
+        const regions = state.regions[pageNum] || {};
+        const result = { page: pageNum + 1, studentId: '', score: '', className: '', rawOcr: '' };
+
+        // Single combined region: crop and send 1 API call
+        const combinedRegion = regions['combined'];
+        if (combinedRegion) {
+            addLog(`裁剪識別區域，調用 API...`, 'api');
+            const cropped = cropCanvas(tempCanvas, combinedRegion);
+            const t0 = Date.now();
+            const reply = await callVisionAPI(cropped.toDataURL('image/png'),
+                '請仔細識別圖中手寫或印刷的學號、分數和班級。學號為1到40之間的整數。班級只有以下五種：敬（R）、靜（S）、恆（P）、毅（F）、愛（C），請輸出對應的英文字母（R/S/P/F/C）。分數為整數或小數。只輸出JSON，不含markdown或多餘文字。格式：{"student_id":"學號數字","score":"分數","class":"班級字母"}');
+            addLog(`API 回應：${reply}（${Date.now() - t0}ms）`, 'api');
+            const parsed = parseJsonReply(reply);
+            result.studentId = normalizeStudentId(parsed.student_id || '');
+            result.score = parseFloat(parsed.score) || parsed.score || '';
+            result.className = normalizeClass(parsed.class || '');
+            result.rawOcr = reply;
+        } else {
+            throw new Error('未設定識別區域');
+        }
+        return result;
+    }
+
+    const CLASS_MAP = { '敬':'R','靜':'S','恆':'P','毅':'F','愛':'C', 'r':'R','s':'S','p':'P','f':'F','c':'C' };
+    const VALID_CLASSES = new Set(['R','S','P','F','C']);
+    function normalizeClass(raw) {
+        const s = String(raw).trim();
+        if (VALID_CLASSES.has(s.toUpperCase())) return s.toUpperCase();
+        for (const [k,v] of Object.entries(CLASS_MAP)) { if (s.includes(k)) return v; }
+        return s;
+    }
+    function normalizeStudentId(raw) {
+        const n = parseInt(String(raw).replace(/\D/g,''), 10);
+        if (!isNaN(n) && n >= 1 && n <= 40) return String(n);
+        return String(raw).trim();
+    }
+
+    function parseJsonReply(text) {
+        try {
+            // Try to extract JSON from the reply (may have markdown code blocks)
+            const jsonMatch = text.match(/\{[\s\S]*?\}/);
+            if (jsonMatch) return JSON.parse(jsonMatch[0]);
+        } catch(e) {}
+        // Fallback: return empty object
+        return {};
+    }
+
+    function cropCanvas(src, region, scale=2) { const c = document.createElement('canvas'); c.width = region.w*scale; c.height = region.h*scale; c.getContext('2d').drawImage(src, region.x, region.y, region.w, region.h, 0, 0, region.w*scale, region.h*scale); return c; }
+
+    async function callVisionAPI(imageBase64, prompt) {
+        const cfg = state.apiConfig; let url, model, headers;
+        switch(cfg.provider) {
+            case 'openai': url = 'https://api.openai.com/v1/chat/completions'; model = 'gpt-4o'; headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` }; break;
+            case 'qwen': url = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'; model = 'qwen3.6-plus'; headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` }; break;
+            case 'zhipu': url = 'https://open.bigmodel.cn/api/paas/v4/chat/completions'; model = 'glm-4v-plus'; headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` }; break;
+            case 'deepseek': url = 'https://api.deepseek.com/v1/chat/completions'; model = 'deepseek-chat'; headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` }; break;
+            case 'custom': url = cfg.customUrl; model = cfg.customModel; headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` }; break;
+        }
+        const body = { model, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: imageBase64 } }] }], max_tokens: 200, temperature: 0.1, stream: false, enable_thinking: false };
+        const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+        if (!response.ok) {
+            const errorText = await response.text().catch(() => '');
+            let errMsg = `HTTP ${response.status}`;
+            try { const errJson = JSON.parse(errorText); errMsg = errJson.error?.message || errJson.message || errMsg; } catch(e) { if (errorText) errMsg += ': ' + errorText.slice(0, 200); }
+            throw new Error(errMsg);
+        }
+        const data = await response.json();
+        if (data.error) throw new Error(data.error.message || JSON.stringify(data.error));
+        const content = data.choices?.[0]?.message?.content?.trim();
+        if (!content) throw new Error('API 回應為空');
+        return content;
+    }
+
+    // ===== Test API Connection =====
+    async function testApiConnection() {
+        const btn = document.getElementById('btnTestApi');
+        const result = document.getElementById('apiTestResult');
+        const provider = document.getElementById('aiProvider').value;
+        const apiKey = document.getElementById('apiKey').value;
+
+        btn.disabled = true;
+        btn.innerHTML = '<div class="spinner" style="width:16px;height:16px;border-width:2px;"></div> 測試中...';
+        result.classList.add('hidden');
+
+        if (!apiKey) {
+            result.className = 'rounded-xl px-4 py-3 text-sm font-medium bg-red-50 text-red-700 border border-red-200';
+            result.innerHTML = '<i class="fas fa-times-circle"></i> 請先輸入 API Key';
+            result.classList.remove('hidden');
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-plug"></i> 測試連接';
+            return;
+        }
+
+        const providerNames = { openai: 'OpenAI', qwen: '通義千問', zhipu: '智譜 AI', deepseek: 'DeepSeek', custom: '自定義 API' };
+
+        try {
+            // Temporarily set config for testing
+            const tempConfig = { ...state.apiConfig, provider, apiKey, customUrl: document.getElementById('customApiUrl').value, customModel: document.getElementById('customModel').value };
+            const origConfig = { ...state.apiConfig };
+            Object.assign(state.apiConfig, tempConfig);
+
+            // Generate a 50x50 white test image (some APIs require min 10x10)
+            const testCanvas = document.createElement('canvas');
+            testCanvas.width = 50; testCanvas.height = 50;
+            const testCtx = testCanvas.getContext('2d');
+            testCtx.fillStyle = '#ffffff';
+            testCtx.fillRect(0, 0, 50, 50);
+            testCtx.fillStyle = '#3b82f6';
+            testCtx.font = 'bold 20px sans-serif';
+            testCtx.fillText('OK', 8, 32);
+            const testImage = testCanvas.toDataURL('image/png');
+
+            const startTime = Date.now();
+            const reply = await callVisionAPI(testImage, '請回覆「連接成功」四個字，不要加任何其他文字。');
+            const elapsed = Date.now() - startTime;
+
+            Object.assign(state.apiConfig, origConfig); // restore
+
+            result.className = 'rounded-xl px-4 py-3 text-sm font-medium bg-green-50 text-green-700 border border-green-200';
+            result.innerHTML = `<i class="fas fa-check-circle"></i> ${providerNames[provider]} 連接成功！回應：${reply.slice(0, 50)}（耗時 ${elapsed}ms）`;
+        } catch(err) {
+            result.className = 'rounded-xl px-4 py-3 text-sm font-medium bg-red-50 text-red-700 border border-red-200';
+            result.innerHTML = `<i class="fas fa-times-circle"></i> ${providerNames[provider]} 連接失敗：${err.message}`;
+        }
+        result.classList.remove('hidden');
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-plug"></i> 測試連接';
+    }
+
+    // ===== Results =====
+    function renderResults() { renderTable(); calculateStats(); }
+    function getGrade(score) { const max = parseFloat(document.getElementById('maxScore')?.value || 100); const pct = (score / max) * 100; if (pct >= 90) return 'A'; if (pct >= 80) return 'B'; if (pct >= 70) return 'C'; if (pct >= 60) return 'D'; return 'F'; }
+    function getGradeLabel(g) { return { A:'優',B:'良',C:'中',D:'及格',F:'不及格' }[g] || g; }
+    function getGradeColor(g) { return { A:'bg-green-100 text-green-700',B:'bg-blue-100 text-blue-700',C:'bg-yellow-100 text-yellow-700',D:'bg-orange-100 text-orange-700',F:'bg-red-100 text-red-700' }[g] || 'bg-gray-100 text-gray-700'; }
+
+    // ===== Class Filter =====
+    const CLASS_COLORS = { R:'indigo', S:'sky', P:'green', F:'orange', C:'pink' };
+    const CLASS_NAMES  = { R:'敬', S:'靜', P:'恆', F:'毅', C:'愛' };
+
+    function filterByClass(cls) {
+        state.classFilter = cls;
+        // Update button styles
+        document.querySelectorAll('.class-filter-btn').forEach(btn => {
+            btn.classList.remove('active','border-primary-400','bg-primary-50','text-primary-700',
+                'border-indigo-400','text-indigo-600','bg-indigo-50',
+                'border-sky-400','text-sky-600','bg-sky-50',
+                'border-green-400','text-green-600','bg-green-50',
+                'border-orange-400','text-orange-600','bg-orange-50',
+                'border-pink-400','text-pink-600','bg-pink-50');
+            btn.classList.add('border-gray-200','text-gray-500');
+        });
+        const activeBtn = document.getElementById(`filter${cls === 'all' ? 'All' : cls}`);
+        if (activeBtn) {
+            activeBtn.classList.remove('border-gray-200','text-gray-500');
+            if (cls === 'all') {
+                activeBtn.classList.add('border-primary-400','bg-primary-50','text-primary-700');
+            } else {
+                const c = CLASS_COLORS[cls] || 'primary';
+                activeBtn.classList.add(`border-${c}-400`,`text-${c}-600`,`bg-${c}-50`);
+            }
+        }
+        renderTable();
+        updateClassFilterInfo();
+    }
+
+    function updateClassFilterInfo() {
+        const info = document.getElementById('classFilterInfo');
+        if (!info) return;
+        const cls = state.classFilter;
+        if (cls === 'all') {
+            const total = state.results.length;
+            info.textContent = `共 ${total} 筆`;
+        } else {
+            const filtered = state.results.filter(r => r.className === cls);
+            const scores = filtered.map(r => parseFloat(r.score)).filter(s => !isNaN(s));
+            const avg = scores.length ? (scores.reduce((a,b)=>a+b,0)/scores.length).toFixed(1) : '-';
+            const passScore = parseFloat(document.getElementById('passScore')?.value || 60);
+            const passCount = scores.filter(s => s >= passScore).length;
+            const passRate = scores.length ? (passCount/scores.length*100).toFixed(0)+'%' : '-';
+            info.innerHTML = `${CLASS_NAMES[cls]}班(${cls}) · 共 <b>${filtered.length}</b> 人 · 平均 <b>${avg}</b> 分 · 合格率 <b>${passRate}</b>`;
+        }
+    }
+
+    // Compute rankings
+    function computeRankings() {
+        // Overall rank (by score desc)
+        const withScore = state.results
+            .map((r, i) => ({ i, score: typeof r.score === 'number' ? r.score : parseFloat(r.score) }))
+            .filter(x => !isNaN(x.score))
+            .sort((a, b) => b.score - a.score);
+        const overallRank = {};
+        withScore.forEach((x, pos) => { overallRank[x.i] = pos + 1; });
+
+        // Class rank
+        const CLASSES = ['R','S','P','F','C'];
+        const classRank = {};
+        for (const cls of CLASSES) {
+            const inClass = state.results
+                .map((r, i) => ({ i, score: typeof r.score === 'number' ? r.score : parseFloat(r.score), className: r.className }))
+                .filter(x => x.className === cls && !isNaN(x.score))
+                .sort((a, b) => b.score - a.score);
+            inClass.forEach((x, pos) => { classRank[x.i] = pos + 1; });
+        }
+        return { overallRank, classRank };
+    }
+
+    function renderTable() {
+        const tbody = document.getElementById('resultTableBody'); tbody.innerHTML = '';
+        const { overallRank, classRank } = computeRankings();
+        const cls = state.classFilter;
+        const filtered = cls === 'all' ? state.results : state.results.filter(r => r.className === cls);
+        const totalFiltered = filtered.length;
+
+        filtered.forEach((r) => {
+            const i = state.results.indexOf(r);
+            const score = typeof r.score === 'number' ? r.score : parseFloat(r.score);
+            const grade = !isNaN(score) ? getGrade(score) : '-';
+            const oRank = overallRank[i] !== undefined ? `<span class="font-semibold text-gray-700">${overallRank[i]}</span><span class="text-gray-400 text-[10px]">/${state.results.filter((_,j)=>!isNaN(typeof state.results[j].score==='number'?state.results[j].score:parseFloat(state.results[j].score))).length}</span>` : '-';
+            const cRank = classRank[i] !== undefined ? (() => {
+                const total = state.results.filter(x => x.className === r.className && !isNaN(typeof x.score==='number'?x.score:parseFloat(x.score))).length;
+                const c = CLASS_COLORS[r.className] || 'primary';
+                return `<span class="font-semibold text-${c}-700">${classRank[i]}</span><span class="text-gray-400 text-[10px]">/${total}</span>`;
+            })() : '-';
+            const classBadge = r.className ? (() => {
+                const c = CLASS_COLORS[r.className] || 'gray';
+                return `<span class="inline-block px-2 py-0.5 rounded-md text-xs font-bold bg-${c}-100 text-${c}-700">${CLASS_NAMES[r.className]||r.className}(${r.className})</span>`;
+            })() : `<input class="editable-cell" value="" onchange="state.results[${i}].className=this.value;renderTable();calculateStats()">`;
+
+            // Low score highlight
+            const passScore = parseFloat(document.getElementById('passScore')?.value || 60);
+            const rowClass = (!isNaN(score) && score < passScore) ? 'bg-red-50' : '';
+
+            tbody.innerHTML += `<tr class="animate-in ${rowClass}" style="animation-delay:0ms">
+                <td class="text-gray-400 text-center text-xs">${i + 1}</td>
+                <td class="text-center font-semibold text-primary-600">${r.examNum || i+1}</td>
+                <td class="text-center text-gray-500 text-xs">${r.pageRange || r.page}</td>
+                <td class="text-center"><input class="editable-cell" value="${r.studentId}" onchange="state.results[${i}].studentId=this.value"></td>
+                <td class="text-center">
+                    ${r.className
+                        ? classBadge
+                        : `<input class="editable-cell" value="${r.className||''}" onchange="state.results[${i}].className=this.value;renderTable();calculateStats()">`
+                    }
+                </td>
+                <td class="text-center"><input class="editable-cell" type="number" value="${r.score}" onchange="updateScore(${i},this.value)"></td>
+                <td class="text-center text-sm">${cRank}</td>
+                <td class="text-center text-sm">${oRank}</td>
+                <td class="text-center"><span class="inline-block px-2 py-0.5 rounded-md text-xs font-semibold ${grade !== '-' ? getGradeColor(grade) : 'bg-gray-100 text-gray-500'}">${grade !== '-' ? getGradeLabel(grade) : '-'}</span></td>
+                <td class="text-center"><button onclick="deleteRow(${i})" class="text-gray-300 hover:text-red-500"><i class="fas fa-trash-alt text-xs"></i></button></td>
+            </tr>`;
+        });
+
+        updateClassFilterInfo();
+    }
+    function updateScore(i, v) { state.results[i].score = parseFloat(v) || v; renderTable(); calculateStats(); }
+    function deleteRow(i) { state.results.splice(i, 1); renderTable(); calculateStats(); }
+    function addEmptyRow() { state.results.push({ page: '-', studentId: '', score: '' }); renderTable(); }
+
+    // ===== Statistics =====
+    function calculateStats() {
+        const scores = state.results.map(r => typeof r.score === 'number' ? r.score : parseFloat(r.score)).filter(s => !isNaN(s));
+        if (scores.length === 0) { ['statCount','statAvg','statMax','statMin','statMedian','statStd','statPass','statExcellent'].forEach(id => document.getElementById(id).textContent = id.includes('Count') || id.includes('Pass') || id.includes('Excellent') ? '0' : '-'); return; }
+        const max = parseFloat(document.getElementById('maxScore')?.value || 100), passScore = parseFloat(document.getElementById('passScore')?.value || 60);
+        const count = scores.length, sum = scores.reduce((a,b)=>a+b,0), avg = sum/count;
+        const sorted = [...scores].sort((a,b)=>a-b);
+        const median = count%2===0 ? (sorted[count/2-1]+sorted[count/2])/2 : sorted[Math.floor(count/2)];
+        const std = Math.sqrt(scores.reduce((acc,s)=>acc+Math.pow(s-avg,2),0)/count);
+        const passCount = scores.filter(s=>s>=passScore).length, excellentCount = scores.filter(s=>(s/max)*100>=80).length;
+        document.getElementById('statCount').textContent = count;
+        document.getElementById('statAvg').textContent = avg.toFixed(1);
+        document.getElementById('statMax').textContent = Math.max(...scores);
+        document.getElementById('statMin').textContent = Math.min(...scores);
+        document.getElementById('statMedian').textContent = median.toFixed(1);
+        document.getElementById('statStd').textContent = std.toFixed(1);
+        document.getElementById('statPass').textContent = (passCount/count*100).toFixed(1)+'%';
+        document.getElementById('statExcellent').textContent = (excellentCount/count*100).toFixed(1)+'%';
+        renderGradeDistribution(scores, max); renderPercentiles(sorted); renderCharts(scores, max);
+    }
+
+    function renderGradeDistribution(scores, max) {
+        const ranges = [{label:'100-90',min:90,max:100,color:'#22c55e'},{label:'89-80',min:80,max:89.9,color:'#3b82f6'},{label:'79-70',min:70,max:79.9,color:'#f59e0b'},{label:'69-60',min:60,max:69.9,color:'#f97316'},{label:'59-50',min:50,max:59.9,color:'#ef4444'},{label:'49-40',min:40,max:49.9,color:'#dc2626'},{label:'39-0',min:0,max:39.9,color:'#991b1b'}];
+        const counts = ranges.map(r => scores.filter(s => { const pct = (s/max)*100; return pct >= r.min && pct <= r.max; }).length);
+        const maxCount = Math.max(...counts, 1);
+        document.getElementById('gradeDistribution').innerHTML = ranges.map((r,i) => `<div class="flex items-center gap-2"><span class="text-xs font-semibold w-16 text-right text-gray-600">${r.label}</span><div class="flex-1 bg-gray-100 rounded-lg overflow-hidden"><div class="grade-bar" style="width:${Math.max(counts[i]/maxCount*100,8)}%;background:${r.color};">${counts[i]}</div></div><span class="text-xs text-gray-400 w-10">${(counts[i]/scores.length*100).toFixed(0)}%</span></div>`).join('');
+    }
+
+    function renderPercentiles(sorted) {
+        document.getElementById('percentileTable').innerHTML = [10,25,50,75,90].map(p => { const idx = Math.floor(sorted.length*p/100); return `<div class="text-center p-2.5 bg-gray-50 rounded-xl"><div class="text-xs text-gray-400 mb-0.5">P${p}</div><div class="text-lg font-bold text-gray-700">${sorted[Math.min(idx,sorted.length-1)]}</div></div>`; }).join('');
+    }
+
+    function renderCharts(scores, max) {
+        const ranges = ['100-90','89-80','79-70','69-60','59-50','49-40','39-0'];
+        const rangeColors = ['#22c55e','#3b82f6','#f59e0b','#f97316','#ef4444','#dc2626','#991b1b'];
+        const rangeMins = [90,80,70,60,50,40,0];
+        const counts = rangeMins.map((m,i) => scores.filter(s => { const pct=(s/max)*100; if(i===0) return pct>=90&&pct<=100; if(i===rangeMins.length-1) return pct<rangeMins[i-1]; return pct>=m&&pct<rangeMins[i-1]; }).length);
+        if(window._barChart) window._barChart.destroy(); if(window._pieChart) window._pieChart.destroy(); if(window._lineChart) window._lineChart.destroy();
+        window._barChart = new Chart(document.getElementById('barChart').getContext('2d'), { type:'bar', data:{labels:ranges,datasets:[{label:'人數',data:counts,backgroundColor:rangeColors,borderRadius:8,barThickness:32}]}, options:{responsive:true,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,ticks:{stepSize:1}}}} });
+        const passScore = parseFloat(document.getElementById('passScore')?.value||60);
+        const passCount = scores.filter(s=>s>=passScore).length;
+        window._pieChart = new Chart(document.getElementById('pieChart').getContext('2d'), { type:'doughnut', data:{labels:['合格','不合格'],datasets:[{data:[passCount,scores.length-passCount],backgroundColor:['#22c55e','#ef4444'],borderWidth:0,cutout:'65%'}]}, options:{responsive:true,plugins:{legend:{position:'bottom'}}} });
+        const scoreCounts = {}; scores.forEach(s => { const bin = Math.floor(s/5)*5; scoreCounts[bin]=(scoreCounts[bin]||0)+1; });
+        const bins = Object.keys(scoreCounts).map(Number).sort((a,b)=>a-b);
+        window._lineChart = new Chart(document.getElementById('lineChart').getContext('2d'), { type:'line', data:{labels:bins.map(b=>`${b}-${b+4}`),datasets:[{label:'人數',data:bins.map(b=>scoreCounts[b]),borderColor:'#3b82f6',backgroundColor:'rgba(59,130,246,0.1)',fill:true,tension:0.4,pointRadius:4,pointBackgroundColor:'#3b82f6'}]}, options:{responsive:true,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,ticks:{stepSize:1}},x:{title:{display:true,text:'分數區間'}}}} });
+    }
+
+    function switchResultTab(tab) {
+        ['table','stats','chart'].forEach(t => {
+            document.getElementById(`result${t.charAt(0).toUpperCase()+t.slice(1)}`).classList.toggle('hidden', t !== tab);
+            document.getElementById(`tab${t.charAt(0).toUpperCase()+t.slice(1)}`).classList.toggle('bg-primary-50', t === tab);
+            document.getElementById(`tab${t.charAt(0).toUpperCase()+t.slice(1)}`).classList.toggle('text-primary-700', t === tab);
+            document.getElementById(`tab${t.charAt(0).toUpperCase()+t.slice(1)}`).classList.toggle('text-gray-500', t !== tab);
+        });
+        if (tab !== 'table') calculateStats();
+    }
+
+    // ===== Class Stats Panel =====
+    function toggleClassStats(showClass) {
+        document.getElementById('overallStatsPanel').classList.toggle('hidden', showClass);
+        document.getElementById('classStatsPanel').classList.toggle('hidden', !showClass);
+        document.getElementById('btnStatsAll').className = !showClass
+            ? 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-600 text-white'
+            : 'px-3 py-1.5 rounded-lg text-xs font-semibold border border-gray-200 text-gray-500 hover:bg-gray-50';
+        document.getElementById('btnStatsClass').className = showClass
+            ? 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-600 text-white'
+            : 'px-3 py-1.5 rounded-lg text-xs font-semibold border border-gray-200 text-gray-500 hover:bg-gray-50';
+        if (showClass) renderClassStats();
+    }
+
+    function renderClassStats() {
+        const max = parseFloat(document.getElementById('maxScore')?.value || 100);
+        const passScore = parseFloat(document.getElementById('passScore')?.value || 60);
+        const CLASSES = ['R','S','P','F','C'];
+        const grid = document.getElementById('classStatsGrid');
+        grid.innerHTML = '';
+
+        // Overall mini card for comparison
+        const allScores = state.results.map(r => typeof r.score==='number'?r.score:parseFloat(r.score)).filter(s=>!isNaN(s));
+        const allAvg = allScores.length ? (allScores.reduce((a,b)=>a+b,0)/allScores.length) : 0;
+
+        CLASSES.forEach(cls => {
+            const members = state.results.filter(r => r.className === cls);
+            const scores = members.map(r => typeof r.score==='number'?r.score:parseFloat(r.score)).filter(s=>!isNaN(s));
+            if (members.length === 0) return;
+
+            const count = scores.length;
+            const avg = count ? (scores.reduce((a,b)=>a+b,0)/count) : 0;
+            const sorted = [...scores].sort((a,b)=>a-b);
+            const maxS = count ? Math.max(...scores) : 0;
+            const minS = count ? Math.min(...scores) : 0;
+            const passCount = scores.filter(s=>s>=passScore).length;
+            const passRate = count ? (passCount/count*100) : 0;
+            const excellentCount = scores.filter(s=>(s/max)*100>=80).length;
+            const diff = avg - allAvg;
+            const diffStr = diff >= 0 ? `+${diff.toFixed(1)}` : diff.toFixed(1);
+            const diffColor = diff >= 0 ? 'text-green-600' : 'text-red-500';
+            const c = CLASS_COLORS[cls] || 'primary';
+
+            grid.innerHTML += `
+            <div class="bg-white rounded-2xl shadow-sm p-5 border-t-4 border-${c}-400">
+                <div class="flex items-center justify-between mb-3">
+                    <div class="flex items-center gap-2">
+                        <span class="w-8 h-8 rounded-xl bg-${c}-100 text-${c}-700 flex items-center justify-center font-bold text-sm">${cls}</span>
+                        <div>
+                            <div class="font-bold text-sm">${CLASS_NAMES[cls]}班</div>
+                            <div class="text-[10px] text-gray-400">${members.length} 人（${count} 份成績）</div>
+                        </div>
+                    </div>
+                    <span class="text-xs font-semibold ${diffColor}" title="與全體平均差">${diffStr}</span>
+                </div>
+                <div class="grid grid-cols-3 gap-2 mb-3">
+                    <div class="text-center p-2 bg-gray-50 rounded-xl">
+                        <div class="text-[10px] text-gray-400 mb-0.5">平均分</div>
+                        <div class="text-lg font-bold text-${c}-600">${avg.toFixed(1)}</div>
+                    </div>
+                    <div class="text-center p-2 bg-gray-50 rounded-xl">
+                        <div class="text-[10px] text-gray-400 mb-0.5">最高</div>
+                        <div class="text-lg font-bold text-green-600">${maxS}</div>
+                    </div>
+                    <div class="text-center p-2 bg-gray-50 rounded-xl">
+                        <div class="text-[10px] text-gray-400 mb-0.5">最低</div>
+                        <div class="text-lg font-bold text-red-500">${minS}</div>
+                    </div>
+                </div>
+                <div class="flex items-center gap-3 text-xs">
+                    <span class="text-gray-500">合格率</span>
+                    <div class="flex-1 bg-gray-100 rounded-full h-2 overflow-hidden">
+                        <div class="h-full bg-${c}-400 rounded-full transition-all" style="width:${passRate.toFixed(0)}%"></div>
+                    </div>
+                    <span class="font-semibold text-${c}-600 w-10 text-right">${passRate.toFixed(0)}%</span>
+                </div>
+                <div class="flex items-center gap-3 text-xs mt-1.5">
+                    <span class="text-gray-500">優良率</span>
+                    <div class="flex-1 bg-gray-100 rounded-full h-2 overflow-hidden">
+                        <div class="h-full bg-blue-400 rounded-full transition-all" style="width:${count?(excellentCount/count*100).toFixed(0):0}%"></div>
+                    </div>
+                    <span class="font-semibold text-blue-600 w-10 text-right">${count?(excellentCount/count*100).toFixed(0):0}%</span>
+                </div>
+                <button onclick="filterByClass('${cls}'); switchResultTab('table')" class="mt-3 w-full text-[11px] text-${c}-600 border border-${c}-200 rounded-lg py-1.5 hover:bg-${c}-50 transition-colors font-semibold">
+                    <i class="fas fa-table mr-1"></i>查看 ${CLASS_NAMES[cls]}班成績表
+                </button>
+            </div>`;
+        });
+
+        if (grid.innerHTML === '') {
+            grid.innerHTML = '<div class="col-span-full text-center text-gray-400 py-12"><i class="fas fa-info-circle text-3xl mb-3 block"></i>尚無班級資料，請確認識別結果中有班級欄位</div>';
+        }
+    }
+
+    // ===== Excel Export =====
+    // Helper: build score rows for a given list of results, with rankings pre-computed
+    function buildScoreRows(results, max, passScore, overallRank, classRank) {
+        return results.map((r, idx) => {
+            const globalIdx = state.results.indexOf(r);
+            const score = typeof r.score === 'number' ? r.score : parseFloat(r.score);
+            const hasScore = !isNaN(score);
+            return {
+                '序號': idx + 1,
+                '試卷編號': r.examNum || globalIdx + 1,
+                'PDF頁面': r.pageRange || r.page,
+                '學號': r.studentId,
+                '班級': r.className || '',
+                '分數': hasScore ? score : r.score,
+                '等級': hasScore ? getGradeLabel(getGrade(score)) : '-',
+                '是否合格': hasScore ? (score >= passScore ? '是' : '否') : '-',
+                '班級排名': classRank && classRank[globalIdx] !== undefined ? classRank[globalIdx] : '-',
+                '全體排名': overallRank && overallRank[globalIdx] !== undefined ? overallRank[globalIdx] : '-'
+            };
+        });
+    }
+
+    // Helper: build stats rows for a set of scores
+    function buildStatsRows(scores, max, passScore) {
+        const count = scores.length;
+        const sorted = [...scores].sort((a, b) => a - b);
+        const avg = count > 0 ? scores.reduce((a, b) => a + b, 0) / count : 0;
+        const median = count > 0 ? (count % 2 === 0 ? (sorted[count/2-1] + sorted[count/2]) / 2 : sorted[Math.floor(count/2)]) : 0;
+        const std = count > 0 ? Math.sqrt(scores.reduce((acc, s) => acc + Math.pow(s - avg, 2), 0) / count) : 0;
+        const passCount = scores.filter(s => s >= passScore).length;
+        const excellentCount = scores.filter(s => (s / max) * 100 >= 80).length;
+        const difficulty = count > 0 ? (1 - avg / max) : 0;
+        const ranges = [
+            {label:'100-90分',min:90,max:100},{label:'89-80分',min:80,max:89.9},
+            {label:'79-70分',min:70,max:79.9},{label:'69-60分',min:60,max:69.9},
+            {label:'59-50分',min:50,max:59.9},{label:'49-40分',min:40,max:49.9},
+            {label:'39-0分', min:0, max:39.9}
+        ];
+        return [
+            {'統計項目':'總人數',   '數值': count},
+            {'統計項目':'最高分',   '數值': count > 0 ? Math.max(...scores) : 0},
+            {'統計項目':'最低分',   '數值': count > 0 ? Math.min(...scores) : 0},
+            {'統計項目':'平均分',   '數值': avg.toFixed(1)},
+            {'統計項目':'中位數',   '數值': median.toFixed(1)},
+            {'統計項目':'標準差',   '數值': std.toFixed(1)},
+            {'統計項目':'合格人數', '數值': passCount},
+            {'統計項目':'合格率',   '數值': count > 0 ? (passCount / count * 100).toFixed(1) + '%' : '0%'},
+            {'統計項目':'優良率(≥80%)', '數值': count > 0 ? (excellentCount / count * 100).toFixed(1) + '%' : '0%'},
+            {'統計項目':'試卷難度', '數值': difficulty.toFixed(3)},
+            {'統計項目':'',         '數值': ''},
+            {'統計項目':'分數段',   '數值': '人數'},
+            ...ranges.map(rng => ({
+                '統計項目': rng.label,
+                '數值': scores.filter(s => { const pct = (s / max) * 100; return pct >= rng.min && pct <= rng.max; }).length
+            }))
+        ];
+    }
+
+    function exportExcel() {
+        const max = parseFloat(document.getElementById('maxScore')?.value || 100);
+        const passScore = parseFloat(document.getElementById('passScore')?.value || 60);
+        const { overallRank, classRank } = computeRankings();
+        const scoreColWidths = [{wch:6},{wch:8},{wch:12},{wch:8},{wch:8},{wch:8},{wch:8},{wch:10},{wch:10},{wch:10}];
+        const statsColWidths = [{wch:16},{wch:12}];
+        const CLASSES = ['R','S','P','F','C'];
+
+        const wb = XLSX.utils.book_new();
+
+        // === Sheet 1: 全級成績 ===
+        const allRows = buildScoreRows(state.results, max, passScore, overallRank, classRank);
+        const ws1 = XLSX.utils.json_to_sheet(allRows);
+        ws1['!cols'] = scoreColWidths;
+        XLSX.utils.book_append_sheet(wb, ws1, '全級成績');
+
+        // === Sheet 2: 全級統計分析 ===
+        const allScores = state.results.map(r => typeof r.score==='number'?r.score:parseFloat(r.score)).filter(s=>!isNaN(s));
+        const ws2 = XLSX.utils.json_to_sheet(buildStatsRows(allScores, max, passScore));
+        ws2['!cols'] = statsColWidths;
+        XLSX.utils.book_append_sheet(wb, ws2, '全級統計分析');
+
+        // === Sheets per class: 成績 + 統計 ===
+        for (const cls of CLASSES) {
+            const clsName = CLASS_NAMES[cls] || cls;
+            const clsResults = state.results.filter(r => r.className === cls);
+            if (clsResults.length === 0) continue;
+
+            // Class score sheet
+            const clsRows = buildScoreRows(clsResults, max, passScore, overallRank, classRank);
+            const wsScore = XLSX.utils.json_to_sheet(clsRows);
+            wsScore['!cols'] = scoreColWidths;
+            XLSX.utils.book_append_sheet(wb, wsScore, `${clsName}班(${cls})成績`);
+
+            // Class stats sheet
+            const clsScores = clsResults.map(r => typeof r.score==='number'?r.score:parseFloat(r.score)).filter(s=>!isNaN(s));
+            const wsStats = XLSX.utils.json_to_sheet(buildStatsRows(clsScores, max, passScore));
+            wsStats['!cols'] = statsColWidths;
+            XLSX.utils.book_append_sheet(wb, wsStats, `${clsName}班(${cls})統計`);
+        }
+
+        XLSX.writeFile(wb, '成績分析報告.xlsx');
+        const classCount = CLASSES.filter(c => state.results.some(r => r.className === c)).length;
+        showToast(`Excel 已匯出！共 ${2 + classCount * 2} 個工作表`, 'success');
+    }
+
+    // ===== Init =====
+    if (state.apiConfig.apiKey) document.getElementById('apiModal').classList.remove('show');
+    updateNavButtons();
+    updateApiStatusBar();
+    </script>
+</body>
+</html>
